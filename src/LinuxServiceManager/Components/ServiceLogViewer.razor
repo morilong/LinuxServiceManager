@@ -1,0 +1,714 @@
+@using LinuxServiceManager.Models
+@using LinuxServiceManager.Interfaces
+@inject IServiceLogService ServiceLogService
+@inject IJSRuntime JSRuntime
+@inject ILogger<ServiceLogViewer> Logger
+@implements IAsyncDisposable
+
+<div class="log-viewer">
+    <!-- 日志查看器头部 -->
+    <div class="log-viewer-header">
+        <div class="log-viewer-title">
+            <h3>服务日志: @ServiceName</h3>
+            <div class="log-stats">
+                <span class="log-count">@LogEntries.Count 条日志</span>
+                @if (IsLoading)
+                {
+                    <span class="loading-indicator">⏳ 加载中...</span>
+                }
+            </div>
+        </div>
+        <div class="log-viewer-actions">
+            <button class="btn btn-secondary btn-sm" @onclick="RefreshLogs" disabled="@IsLoading">
+                <span class="btn-icon">🔄</span>
+                刷新
+            </button>
+            <button class="btn btn-secondary btn-sm" @onclick="CopyLogs" disabled="@IsLoading">
+                <span class="btn-icon">📋</span>
+                复制
+            </button>
+        </div>
+    </div>
+
+    <!-- 日志过滤器 -->
+    <div class="log-filters">
+        <div class="filter-group">
+            <label>日志级别:</label>
+            <select class="form-control form-control-sm" @onchange="OnLevelChanged" value="@SelectedLevel">
+                <option value="">全部</option>
+                <option value="Emergency">Emergency</option>
+                <option value="Alert">Alert</option>
+                <option value="Critical">Critical</option>
+                <option value="Error">Error</option>
+                <option value="Warning">Warning</option>
+                <option value="Notice">Notice</option>
+                <option value="Info">Info</option>
+                <option value="Debug">Debug</option>
+            </select>
+        </div>
+        <div class="filter-group">
+            <label>显示行数:</label>
+            <select class="form-control form-control-sm" @onchange="OnLinesCountChanged" value="@LinesCount">
+                <option value="50">50 行</option>
+                <option value="100">100 行</option>
+                <option value="200">200 行</option>
+                <option value="500">500 行</option>
+            </select>
+        </div>
+        <div class="filter-group">
+            <label>搜索:</label>
+            <input type="text" class="form-control form-control-sm" @bind="SearchKeyword"
+                   placeholder="搜索日志内容..." @oninput="OnSearchInput" />
+        </div>
+        <div class="filter-group">
+            <label>
+                <input type="checkbox" @onchange="OnAutoRefreshChanged" checked="@AutoRefresh" />
+                自动刷新
+            </label>
+        </div>
+        @if (AutoRefresh)
+        {
+            <div class="filter-group">
+                <label>刷新间隔:</label>
+                <select class="form-control form-control-sm" @onchange="OnAutoRefreshIntervalChanged">
+                    <option value="2" selected="@(AutoRefreshInterval == 2)">2 秒</option>
+                    <option value="5" selected="@(AutoRefreshInterval == 5)">5 秒</option>
+                    <option value="10" selected="@(AutoRefreshInterval == 10)">10 秒</option>
+                    <option value="15" selected="@(AutoRefreshInterval == 15)">15 秒</option>
+                    <option value="30" selected="@(AutoRefreshInterval == 30)">30 秒</option>
+                    <option value="60" selected="@(AutoRefreshInterval == 60)">60 秒</option>
+                </select>
+            </div>
+        }
+    </div>
+
+    <!-- 日志内容 -->
+    <div class="log-content">
+        @if (IsLoading && LogEntries.Count == 0)
+        {
+            <div class="log-loading">
+                <div class="loading-spinner"></div>
+                <p>正在加载日志...</p>
+            </div>
+        }
+        else if (FilteredLogEntries.Count == 0)
+        {
+            <div class="log-empty">
+                <div class="empty-icon">📄</div>
+                <h4>暂无日志</h4>
+                <p>@(string.IsNullOrEmpty(SearchKeyword) ? "该服务暂无日志记录" : $"没有找到包含 \"{SearchKeyword}\" 的日志")</p>
+            </div>
+        }
+        else
+        {
+            <div class="log-entries" @ref="logContainer">
+                @foreach (var log in FilteredLogEntries)
+                {
+                    <div class="log-entry @GetLogLevelClass(log.Level)">
+                        <div class="log-timestamp">
+                            @log.Timestamp.ToString("yyyy-MM-dd HH:mm:ss")
+                        </div>
+                        <div class="log-level">
+                            <span class="level-badge">@log.Level</span>
+                        </div>
+                        @if (log.ProcessId.HasValue)
+                        {
+                            <div class="log-pid">
+                                [@log.ProcessId]
+                            </div>
+                        }
+                        <div class="log-message">
+                            @log.Message
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+
+    <!-- 日志查看器底部 -->
+    <div class="log-viewer-footer">
+        <div class="log-info">
+            <span>显示 @FilteredLogEntries.Count / @LogEntries.Count 条日志</span>
+        </div>
+        <div class="log-actions">
+            <button class="btn btn-secondary btn-sm" @onclick="ScrollToTop" disabled="@IsLoading">
+                <span class="btn-icon">⬆️</span>
+                顶部
+            </button>
+            <button class="btn btn-secondary btn-sm" @onclick="ScrollToBottom" disabled="@IsLoading">
+                <span class="btn-icon">⬇️</span>
+                底部
+            </button>
+        </div>
+    </div>
+</div>
+
+<style>
+    .log-viewer {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+        background: #f8f9fa;
+        border-radius: 8px;
+        overflow: hidden;
+    }
+
+    .log-viewer-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 1rem;
+        background: white;
+        border-bottom: 1px solid #dee2e6;
+    }
+
+    .log-viewer-title h3 {
+        margin: 0;
+        font-size: 1.25rem;
+        color: #333;
+    }
+
+    .log-stats {
+        display: flex;
+        gap: 1rem;
+        align-items: center;
+        font-size: 0.875rem;
+        color: #6c757d;
+    }
+
+    .log-viewer-actions {
+        display: flex;
+        gap: 0.5rem;
+    }
+
+    .log-filters {
+        display: flex;
+        gap: 1rem;
+        padding: 1rem;
+        background: white;
+        border-bottom: 1px solid #dee2e6;
+        flex-wrap: wrap;
+    }
+
+    .filter-group {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+    }
+
+    .filter-group label {
+        margin: 0;
+        font-size: 0.875rem;
+        font-weight: 500;
+        white-space: nowrap;
+    }
+
+    .log-content {
+        flex: 1;
+        overflow: hidden;
+        background: white;
+    }
+
+    .log-loading {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        height: 100%;
+        color: #6c757d;
+    }
+
+    .log-empty {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        height: 100%;
+        color: #6c757d;
+    }
+
+    .empty-icon {
+        font-size: 3rem;
+        margin-bottom: 1rem;
+    }
+
+    .log-entries {
+        height: 100%;
+        overflow-y: auto;
+        padding: 0.5rem;
+    }
+
+    .log-entry {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.5rem;
+        padding: 0.5rem;
+        margin-bottom: 0.25rem;
+        border-radius: 4px;
+        font-family: 'Courier New', monospace;
+        font-size: 0.875rem;
+        line-height: 1.4;
+        word-break: break-all;
+    }
+
+    .log-entry:hover {
+        background: #f8f9fa;
+    }
+
+    .log-timestamp {
+        color: #6c757d;
+        white-space: nowrap;
+        font-size: 0.8rem;
+        min-width: 160px;
+    }
+
+    .log-level {
+        min-width: 80px;
+    }
+
+    .level-badge {
+        padding: 0.125rem 0.5rem;
+        border-radius: 12px;
+        font-size: 0.75rem;
+        font-weight: 600;
+        text-transform: uppercase;
+    }
+
+    .log-pid {
+        color: #6c757d;
+        white-space: nowrap;
+        font-size: 0.8rem;
+        min-width: 40px;
+    }
+
+    .log-message {
+        flex: 1;
+        color: #333;
+    }
+
+    /* 日志级别样式 */
+    .log-entry.emergency {
+        background: #f8d7da;
+        border-left: 4px solid #dc3545;
+    }
+
+    .log-entry.alert {
+        background: #fff3cd;
+        border-left: 4px solid #ffc107;
+    }
+
+    .log-entry.critical {
+        background: #f8d7da;
+        border-left: 4px solid #dc3545;
+    }
+
+    .log-entry.error {
+        background: #f8d7da;
+        border-left: 4px solid #dc3545;
+    }
+
+    .log-entry.warning {
+        background: #fff3cd;
+        border-left: 4px solid #ffc107;
+    }
+
+    .log-entry.notice {
+        background: #d1ecf1;
+        border-left: 4px solid #17a2b8;
+    }
+
+    .log-entry.info {
+        background: #d1ecf1;
+        border-left: 4px solid #17a2b8;
+    }
+
+    .log-entry.debug {
+        background: #e2e3e5;
+        border-left: 4px solid #6c757d;
+    }
+
+    .level-badge {
+        color: white;
+    }
+
+    .emergency .level-badge { background: #dc3545; }
+    .alert .level-badge { background: #ffc107; color: #212529; }
+    .critical .level-badge { background: #dc3545; }
+    .error .level-badge { background: #dc3545; }
+    .warning .level-badge { background: #ffc107; color: #212529; }
+    .notice .level-badge { background: #17a2b8; }
+    .info .level-badge { background: #17a2b8; }
+    .debug .level-badge { background: #6c757d; }
+
+    .log-viewer-footer {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 0.75rem 1rem;
+        background: white;
+        border-top: 1px solid #dee2e6;
+    }
+
+    .log-info {
+        font-size: 0.875rem;
+        color: #6c757d;
+    }
+
+    .log-actions {
+        display: flex;
+        gap: 0.5rem;
+    }
+
+    .loading-spinner {
+        width: 2rem;
+        height: 2rem;
+        border: 3px solid #f3f3f3;
+        border-top: 3px solid #007bff;
+        border-radius: 50%;
+        animation: spin 1s linear infinite;
+        margin-bottom: 1rem;
+    }
+
+    @@keyframes spin {
+        0% { transform: rotate(0deg); }
+        100% { transform: rotate(360deg); }
+    }
+
+    .loading-indicator {
+        color: #007bff;
+        font-size: 0.875rem;
+    }
+</style>
+
+@code
+{
+    [Parameter] public string ServiceName { get; set; } = string.Empty;
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private List<LogEntry> LogEntries { get; set; } = new();
+    private List<LogEntry> FilteredLogEntries { get; set; } = new();
+    private bool IsLoading { get; set; } = false;
+    private string SelectedLevel { get; set; } = string.Empty;
+    private string SearchKeyword { get; set; } = string.Empty;
+    private int LinesCount { get; set; } = 100;
+    private bool AutoRefresh { get; set; } = false;
+    private int AutoRefreshInterval { get; set; } = 10; // 默认10秒，将在 LoadSettingsFromStorageAsync 中更新
+    private ElementReference logContainer;
+    private Timer? autoRefreshTimer;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Logger.LogDebug("OnInitializedAsync 开始");
+
+        await LoadSettingsFromStorageAsync();
+        Logger.LogDebug($"LoadSettingsFromStorageAsync 完成，AutoRefreshInterval: {AutoRefreshInterval}");
+
+        await LoadLogsAsync();
+        Logger.LogDebug("LoadLogsAsync 完成");
+
+        await LoadJavaScriptFunctionsAsync();
+        Logger.LogDebug("LoadJavaScriptFunctionsAsync 完成");
+
+        // 在所有设置加载完成后设置自动刷新
+        SetupAutoRefresh();
+        Logger.LogDebug("OnInitializedAsync 完成");
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        ApplyFilters();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+    }
+
+    private async Task LoadLogsAsync()
+    {
+        try
+        {
+            IsLoading = true;
+            await InvokeAsync(StateHasChanged);
+
+            var request = new LogQueryRequest
+            {
+                ServiceName = ServiceName,
+                Lines = LinesCount
+            };
+
+            // 设置日志级别过滤
+            if (!string.IsNullOrEmpty(SelectedLevel))
+            {
+                if (Enum.TryParse<LogLevel>(SelectedLevel, out var level))
+                {
+                    request.Level = level;
+                }
+            }
+
+            // 设置搜索关键词
+            if (!string.IsNullOrEmpty(SearchKeyword))
+            {
+                request.SearchKeyword = SearchKeyword;
+            }
+
+            var response = await ServiceLogService.GetServiceLogsAsync(request);
+
+            if (response.Success)
+            {
+                // 后端已经返回倒序的日志，我们直接使用
+                LogEntries = response.LogEntries;
+                ApplyFilters();
+            }
+            else
+            {
+                // 这里可以显示错误消息
+                Logger.LogWarning($"加载日志失败: {response.ErrorMessage}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError($"加载日志时出错: {ex.Message}");
+        }
+        finally
+        {
+            IsLoading = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void ApplyFilters()
+    {
+        var filtered = LogEntries.AsEnumerable();
+
+        // 应用日志级别过滤
+        if (!string.IsNullOrEmpty(SelectedLevel))
+        {
+            if (Enum.TryParse<LogLevel>(SelectedLevel, out var level))
+            {
+                filtered = filtered.Where(log => log.Level == level);
+            }
+        }
+
+        // 应用搜索关键词过滤
+        if (!string.IsNullOrEmpty(SearchKeyword))
+        {
+            filtered = filtered.Where(log =>
+                log.Message.Contains(SearchKeyword, StringComparison.OrdinalIgnoreCase) ||
+                log.RawLine.Contains(SearchKeyword, StringComparison.OrdinalIgnoreCase)
+            );
+        }
+
+        FilteredLogEntries = filtered.ToList();
+    }
+
+    private string GetLogLevelClass(LogLevel level)
+    {
+        return level.ToString().ToLowerInvariant();
+    }
+
+    private async Task RefreshLogs()
+    {
+        await LoadLogsAsync();
+    }
+
+    private async Task CopyLogs()
+    {
+        var logText = string.Join("\n", FilteredLogEntries.Select(log => log.RawLine));
+
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("navigator.clipboard.writeText", logText);
+            // 这里可以显示复制成功的提示
+            Logger.LogInformation("日志已复制到剪贴板");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError($"复制失败: {ex.Message}");
+        }
+    }
+
+    private async Task CloseViewer()
+    {
+        if (autoRefreshTimer != null)
+        {
+            autoRefreshTimer.Dispose();
+            autoRefreshTimer = null;
+        }
+
+        await OnClose.InvokeAsync();
+    }
+
+    private void OnSearchInput(ChangeEventArgs e)
+    {
+        SearchKeyword = e.Value?.ToString() ?? "";
+        ApplyFilters();
+        InvokeAsync(StateHasChanged);
+    }
+
+    private async void OnAutoRefreshChanged(ChangeEventArgs e)
+    {
+        AutoRefresh = (bool)(e.Value ?? false);
+        SetupAutoRefresh();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async void OnAutoRefreshIntervalChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var interval))
+        {
+            autoRefreshTimer?.Dispose();
+            autoRefreshTimer = null;
+
+            AutoRefreshInterval = interval;
+            SetupAutoRefresh();
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async void OnLevelChanged(ChangeEventArgs e)
+    {
+        SelectedLevel = e.Value?.ToString() ?? "";
+        await RefreshLogs();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async void OnLinesCountChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var linesCount))
+        {
+            LinesCount = linesCount;
+            await RefreshLogs();
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async void SetupAutoRefresh()
+    {
+        Logger.LogDebug($"SetupAutoRefresh 被调用：AutoRefresh: {AutoRefresh}, AutoRefreshInterval: {AutoRefreshInterval}");
+
+        if (AutoRefresh)
+        {
+            autoRefreshTimer = new Timer(async _ =>
+            {
+                await InvokeAsync(async () =>
+                {
+                    await LoadLogsAsync();
+                });
+            }, null, TimeSpan.Zero, TimeSpan.FromSeconds(AutoRefreshInterval));
+            Logger.LogInformation($"已开启自动刷新日志，间隔：{AutoRefreshInterval} 秒");
+        }
+        else
+        {
+            autoRefreshTimer?.Dispose();
+            autoRefreshTimer = null;
+            Logger.LogInformation("自动刷新已关闭");
+        }
+
+        // 保存设置到 localStorage
+        await SaveAutoRefreshSettingAsync();
+    }
+
+    private async Task ScrollToTop()
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("scrollToTop", logContainer);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError($"滚动到顶部失败: {ex.Message}");
+        }
+    }
+
+    private async Task ScrollToBottom()
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("scrollToBottom", logContainer);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError($"滚动到底部失败: {ex.Message}");
+        }
+    }
+
+    public void Dispose()
+    {
+        Logger.LogInformation($"{nameof(ServiceLogViewer)}.{nameof(Dispose)} 被调用");
+        autoRefreshTimer?.Dispose();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Logger.LogInformation($"{nameof(ServiceLogViewer)}.{nameof(DisposeAsync)} 被调用");
+        autoRefreshTimer?.Dispose();
+        // 确保所有异步操作都被正确清理
+        await Task.CompletedTask;
+    }
+
+    #region JavaScript Functions
+
+    private async Task LoadJavaScriptFunctionsAsync()
+    {
+        try
+        {
+            // 确保 JavaScript 函数已加载
+            // 这里不需要额外操作，因为 JavaScript 文件已经在页面中引用
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError($"加载 JavaScript 函数失败: {ex.Message}");
+        }
+    }
+
+    #endregion
+
+    #region LocalStorage Methods
+
+    private async Task LoadSettingsFromStorageAsync()
+    {
+        try
+        {
+            // 从 localStorage 加载自动刷新设置
+            var autoRefreshValue = await JSRuntime.InvokeAsync<string>("localStorage.getItem", "serviceLogViewer_autoRefresh");
+            if (!string.IsNullOrEmpty(autoRefreshValue) && bool.TryParse(autoRefreshValue, out var autoRefresh))
+            {
+                AutoRefresh = autoRefresh;
+                Logger.LogInformation($"从 localStorage 加载自动刷新设置: {autoRefresh}");
+            }
+
+            // 从 localStorage 加载自动刷新间隔
+            var intervalValue = await JSRuntime.InvokeAsync<string>("localStorage.getItem", "serviceLogViewer_autoRefreshInterval");
+            if (!string.IsNullOrEmpty(intervalValue) && int.TryParse(intervalValue, out var interval))
+            {
+                AutoRefreshInterval = interval;
+                Logger.LogInformation($"从 localStorage 加载刷新间隔: {interval} 秒");
+            }
+            else
+            {
+                Logger.LogInformation($"使用默认刷新间隔: {AutoRefreshInterval} 秒");
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError($"加载设置失败: {ex.Message}");
+        }
+    }
+
+    private async Task SaveAutoRefreshSettingAsync()
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("localStorage.setItem", "serviceLogViewer_autoRefresh", AutoRefresh.ToString());
+            await JSRuntime.InvokeVoidAsync("localStorage.setItem", "serviceLogViewer_autoRefreshInterval", AutoRefreshInterval.ToString());
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError($"保存设置失败: {ex.Message}");
+        }
+    }
+
+    #endregion
+}

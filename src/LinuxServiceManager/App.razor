@@ -1,0 +1,60 @@
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Routing
+@using LinuxServiceManager.Services
+@inject NavigationManager Navigation
+
+<link href="css/app.css" rel="stylesheet" />
+
+<CascadingAuthenticationState>
+    <Router AppAssembly="@typeof(App).Assembly">
+        <Found Context="routeData">
+            <AuthorizeRouteView RouteData="@routeData" DefaultLayout="@typeof(MainLayout)">
+                <NotAuthorized>
+                    @if (Navigation.Uri.Contains("/login"))
+                    {
+                        <RouteView RouteData="@routeData" DefaultLayout="@typeof(MainLayout)" />
+                    }
+                    else
+                    {
+                        <div class="redirect-message">
+                            <p>正在重定向到登录页面...</p>
+                            <button class="btn btn-primary" @onclick="GoToLogin">前往登录</button>
+                        </div>
+                    }
+                </NotAuthorized>
+                <Authorizing>
+                    <div class="loading-container">
+                        <div class="loading-spinner"></div>
+                        <p>正在验证身份...</p>
+                    </div>
+                </Authorizing>
+            </AuthorizeRouteView>
+            <FocusOnNavigate RouteData="@routeData" Selector="h1" />
+        </Found>
+        <NotFound>
+            <PageTitle>页面未找到</PageTitle>
+            <LayoutView Layout="@typeof(MainLayout)">
+                <div class="not-found-container">
+                    <h1>404</h1>
+                    <p>抱歉，找不到您要访问的页面。</p>
+                    <button class="btn btn-primary" @onclick="GoHome">返回首页</button>
+                </div>
+            </LayoutView>
+        </NotFound>
+    </Router>
+</CascadingAuthenticationState>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState>? AuthenticationStateTask { get; set; }
+
+    private void GoToLogin()
+    {
+        Navigation.NavigateTo("/login");
+    }
+
+    private void GoHome()
+    {
+        Navigation.NavigateTo("/");
+    }
+}

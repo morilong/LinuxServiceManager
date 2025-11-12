@@ -1,0 +1,93 @@
+@page "/login"
+@using LinuxServiceManager.Services
+@using LinuxServiceManager.Models
+@using Microsoft.AspNetCore.Components.Forms
+@inject AuthService AuthService
+@inject CustomAuthenticationStateProvider AuthStateProvider
+@inject NavigationManager Navigation
+@inject ILogger<Login> Logger
+@inject ConfigurationService ConfigService
+
+<PageTitle>@ConfigService.GetFullTitle("登录")</PageTitle>
+
+<div class="login-container">
+    <div class="login-card">
+        <div class="login-header">
+            <div class="login-icon">🔐</div>
+            <h2 class="login-title">@ConfigService.SiteTitle</h2>
+            <p class="login-subtitle">系统服务管理平台</p>
+        </div>
+
+        <EditForm Model="loginModel" OnValidSubmit="HandleLogin">
+            <DataAnnotationsValidator />
+            <ValidationSummary />
+
+            <div class="form-group">
+                <label for="username">用户名</label>
+                <InputText @bind-Value="loginModel.Username" id="username" class="form-control" />
+                <ValidationMessage For="() => loginModel.Username" />
+            </div>
+
+            <div class="form-group">
+                <label for="password">密码</label>
+                <InputText @bind-Value="loginModel.Password" id="password" type="password" class="form-control" />
+                <ValidationMessage For="() => loginModel.Password" />
+            </div>
+
+            @if (errorMessage != null)
+            {
+                <div class="alert alert-danger">
+                    @errorMessage
+                </div>
+            }
+
+            <button type="submit" class="btn btn-primary login-btn" disabled="@isLoading">
+                @if (isLoading)
+                {
+                    <span>登录中...</span>
+                }
+                else
+                {
+                    <span>登录</span>
+                }
+            </button>
+        </EditForm>
+    </div>
+</div>
+
+@code {
+    private LoginModel loginModel = new();
+    private string? errorMessage;
+    private bool isLoading = false;
+
+    private async Task HandleLogin()
+    {
+        isLoading = true;
+        errorMessage = null;
+
+        try
+        {
+            var token = await AuthService.LoginAsync(loginModel.Username, loginModel.Password);
+
+            if (!string.IsNullOrEmpty(token))
+            {
+                // 保存 token 到 localStorage
+                await AuthStateProvider.SaveTokenAsync(token);
+                Navigation.NavigateTo("/", true);
+            }
+            else
+            {
+                errorMessage = "用户名或密码错误";
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMessage = "登录过程中发生错误，请稍后重试";
+            Logger.LogError($"登录错误: {ex.Message}");
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+}

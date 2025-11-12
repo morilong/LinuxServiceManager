@@ -1,0 +1,510 @@
+﻿@page "/"
+@using Microsoft.AspNetCore.Authorization
+@using LinuxServiceManager.Services
+@using LinuxServiceManager.Models
+@inject NavigationManager Navigation
+@inject SystemStatusService SystemStatusService
+@inject ConfigurationService ConfigService
+
+@attribute [Authorize]
+
+<PageTitle>@ConfigService.GetFullTitle("首页")</PageTitle>
+
+<div class="page-content">
+    <div class="page-header">
+        <h1>系统概览</h1>
+        <p class="page-description">强大的 Linux systemd 服务管理平台，轻松监控和管理系统服务。</p>
+    </div>
+
+    @* <div class="features-grid">
+        <div class="feature-card" @onclick="NavigateToServices">
+            <div class="feature-icon">🔧</div>
+            <h3>服务管理</h3>
+            <p>启动、停止、重启系统服务，管理服务状态和自启动设置</p>
+        </div>
+
+        <div class="feature-card" @onclick="NavigateToMyServices">
+            <div class="feature-icon">🔧</div>
+            <h3>我的服务</h3>
+            <p>管理我的自定义服务</p>
+        </div>
+
+        <div class="feature-card">
+            <div class="feature-icon">📝</div>
+            <h3>操作日志</h3>
+            <p>查看详细的操作日志记录</p>
+        </div>
+    </div> *@
+
+    <div class="quick-stats">
+        <div class="stats-header">
+            <h3>系统状态</h3>
+            <button class="refresh-btn" @onclick="RefreshSystemStatus" disabled="@isRefreshing">
+                @if (isRefreshing)
+                {
+                    <span class="loading-spinner"></span>
+                }
+                刷新
+            </button>
+        </div>
+
+        @if (systemStatus == null)
+        {
+            <div class="loading-state">
+                <p>正在加载系统状态...</p>
+            </div>
+        }
+        else
+        {
+            <div class="stats-grid">
+                <div class="stat-item clickable-stat" @onclick="NavigateToAllServices">
+                    <div class="stat-value">@systemStatus.TotalServices</div>
+                    <div class="stat-label">总服务数</div>
+                </div>
+                <div class="stat-item clickable-stat" @onclick="NavigateToMyServices">
+                    <div class="stat-value">@systemStatus.CustomServices</div>
+                    <div class="stat-label">自定义服务</div>
+                </div>
+                <div class="stat-item clickable-stat" @onclick="NavigateToRunningServices">
+                    <div class="stat-value success">@systemStatus.RunningServices</div>
+                    <div class="stat-label">运行中</div>
+                </div>
+                <div class="stat-item clickable-stat" @onclick="NavigateToEnabledServices">
+                    <div class="stat-value primary">@systemStatus.EnabledServices</div>
+                    <div class="stat-label">自启动</div>
+                </div>
+                <div class="stat-item clickable-stat" @onclick="NavigateToStoppedServices">
+                    <div class="stat-value warning">@systemStatus.StoppedServices</div>
+                    <div class="stat-label">已停止</div>
+                </div>
+                <div class="stat-item clickable-stat" @onclick="NavigateToFailedServices">
+                    <div class="stat-value error">@systemStatus.FailedServices</div>
+                    <div class="stat-label">失败</div>
+                </div>
+            </div>
+
+            <div class="system-info">
+                <h4>系统资源</h4>
+                <div class="resource-grid">
+                    <div class="resource-item">
+                        <span class="resource-label">系统负载:</span>
+                        <span class="resource-value">@systemStatus.SystemLoad</span>
+                    </div>
+                    <div class="resource-item">
+                        <span class="resource-label">CPU使用:</span>
+                        <span class="resource-value">@systemStatus.CpuUsagePercent.ToString("F1")%</span>
+                        <div class="progress-bar">
+                            <div class="progress-fill" style="width: @systemStatus.CpuUsagePercent%"></div>
+                        </div>
+                    </div>
+                    <div class="resource-item">
+                        <span class="resource-label">内存使用:</span>
+                        <span class="resource-value">@systemStatus.MemoryUsagePercent.ToString("F1")%</span>
+                        <div class="progress-bar">
+                            <div class="progress-fill" style="width: @systemStatus.MemoryUsagePercent%"></div>
+                        </div>
+                    </div>
+                    <div class="resource-item">
+                        <span class="resource-label">磁盘使用:</span>
+                        <span class="resource-value">@systemStatus.DiskUsagePercent.ToString("F1")%</span>
+                        <div class="progress-bar">
+                            <div class="progress-fill" style="width: @systemStatus.DiskUsagePercent%"></div>
+                        </div>
+                    </div>
+                    <div class="resource-item">
+                        <span class="resource-label">运行时间:</span>
+                        <span class="resource-value">@systemStatus.SystemUptime</span>
+                    </div>
+                </div>
+            </div>
+
+            @if (!string.IsNullOrEmpty(errorMessage))
+            {
+                <div class="error-message">
+                    <p>@errorMessage</p>
+                </div>
+            }
+
+            <div class="last-updated">
+                <small>最后更新: @systemStatus.LastUpdated.ToString("yyyy-MM-dd HH:mm:ss")</small>
+            </div>
+        }
+    </div>
+</div>
+
+<style>
+    .page-content {
+        padding: 2rem;
+    }
+
+    .page-header {
+        margin-bottom: 2rem;
+    }
+
+    .page-header h1 {
+        font-size: 2.5rem;
+        font-weight: 700;
+        color: #2c3e50;
+        margin: 0 0 0.5rem 0;
+    }
+
+    .page-description {
+        font-size: 1.1rem;
+        color: #7f8c8d;
+        margin: 0;
+    }
+
+    .welcome-section {
+        margin-bottom: 3rem;
+    }
+
+    .welcome-card {
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        color: white;
+        padding: 2rem;
+        border-radius: 12px;
+        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    }
+
+    .welcome-card h2 {
+        margin: 0 0 1rem 0;
+        font-size: 1.5rem;
+        font-weight: 600;
+    }
+
+    .welcome-card p {
+        margin: 0;
+        font-size: 1rem;
+        line-height: 1.6;
+        opacity: 0.95;
+    }
+
+    .features-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+        gap: 1.5rem;
+        margin-bottom: 3rem;
+    }
+
+    .feature-card {
+        background: white;
+        padding: 2rem;
+        border-radius: 12px;
+        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+        cursor: pointer;
+        transition: all 0.3s ease;
+        border: 2px solid transparent;
+        position: relative;
+        overflow: hidden;
+    }
+
+    .feature-card:hover {
+        transform: translateY(-4px);
+        box-shadow: 0 8px 16px rgba(0, 0, 0, 0.15);
+        border-color: #3498db;
+    }
+
+    .feature-icon {
+        font-size: 3rem;
+        margin-bottom: 1rem;
+        display: block;
+    }
+
+    .feature-card h3 {
+        font-size: 1.25rem;
+        font-weight: 600;
+        color: #2c3e50;
+        margin: 0 0 0.75rem 0;
+    }
+
+    .feature-card p {
+        color: #7f8c8d;
+        line-height: 1.6;
+        margin: 0 0 1rem 0;
+    }
+
+    .feature-action {
+        font-weight: 600;
+        color: #3498db;
+        font-size: 0.9rem;
+    }
+
+    .feature-card:hover .feature-action {
+        color: #2980b9;
+    }
+
+    .quick-stats {
+        background: white;
+        padding: 2rem;
+        border-radius: 12px;
+        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+    }
+
+    .quick-stats h3 {
+        font-size: 1.25rem;
+        font-weight: 600;
+        color: #2c3e50;
+        margin: 0 0 1.5rem 0;
+    }
+
+    .stats-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 1.5rem;
+    }
+
+    .stat-item {
+        text-align: center;
+        padding: 1rem;
+        border-radius: 8px;
+        background: #f8f9fa;
+    }
+
+    .clickable-stat {
+        cursor: pointer;
+        transition: all 0.3s ease;
+    }
+
+    .clickable-stat:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+        background: #e9ecef;
+    }
+
+    .stat-value {
+        font-size: 2rem;
+        font-weight: 700;
+        color: #3498db;
+        margin-bottom: 0.5rem;
+    }
+
+    .stat-label {
+        font-size: 0.9rem;
+        color: #7f8c8d;
+        font-weight: 500;
+    }
+
+    .stat-value.success {
+        color: #27ae60;
+    }
+
+    .stat-value.warning {
+        color: #f39c12;
+    }
+
+    .stat-value.error {
+        color: #e74c3c;
+    }
+
+    .stat-value.primary {
+        color: #9b59b6;
+    }
+
+    .stats-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 1.5rem;
+    }
+
+    .refresh-btn {
+        background: #3498db;
+        color: white;
+        border: none;
+        padding: 0.5rem 1rem;
+        border-radius: 6px;
+        cursor: pointer;
+        font-size: 0.9rem;
+        font-weight: 500;
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        transition: background-color 0.3s ease;
+    }
+
+    .refresh-btn:hover:not(:disabled) {
+        background: #2980b9;
+    }
+
+    .refresh-btn:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+    }
+
+    .loading-spinner {
+        width: 16px;
+        height: 16px;
+        border: 2px solid #ffffff;
+        border-top: 2px solid transparent;
+        border-radius: 50%;
+        animation: spin 1s linear infinite;
+    }
+
+    @@keyframes spin {
+        0% { transform: rotate(0deg); }
+        100% { transform: rotate(360deg); }
+    }
+
+    .loading-state {
+        text-align: center;
+        padding: 2rem;
+        color: #7f8c8d;
+    }
+
+    .system-info {
+        margin-top: 2rem;
+        padding-top: 1.5rem;
+        border-top: 1px solid #ecf0f1;
+    }
+
+    .system-info h4 {
+        font-size: 1.1rem;
+        font-weight: 600;
+        color: #2c3e50;
+        margin: 0 0 1rem 0;
+    }
+
+    .resource-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 1rem;
+    }
+
+    .resource-item {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+        padding: 0.75rem;
+        background: #f8f9fa;
+        border-radius: 6px;
+    }
+
+    .resource-label {
+        font-size: 0.85rem;
+        color: #7f8c8d;
+        font-weight: 500;
+    }
+
+    .resource-value {
+        font-size: 1rem;
+        font-weight: 600;
+        color: #2c3e50;
+    }
+
+    .progress-bar {
+        width: 100%;
+        height: 6px;
+        background: #ecf0f1;
+        border-radius: 3px;
+        overflow: hidden;
+        margin-top: 0.25rem;
+    }
+
+    .progress-fill {
+        height: 100%;
+        background: linear-gradient(90deg, #3498db, #2980b9);
+        border-radius: 3px;
+        transition: width 0.3s ease;
+    }
+
+    .error-message {
+        margin-top: 1rem;
+        padding: 0.75rem;
+        background: #fee;
+        border: 1px solid #fcc;
+        border-radius: 6px;
+        color: #e74c3c;
+    }
+
+    .last-updated {
+        margin-top: 1.5rem;
+        text-align: center;
+        color: #95a5a6;
+        font-size: 0.8rem;
+    }
+
+    @@media (max-width: 768px) {
+        .page-content {
+            padding: 1rem;
+        }
+
+        .page-header h1 {
+            font-size: 2rem;
+        }
+
+        .features-grid {
+            grid-template-columns: 1fr;
+            gap: 1rem;
+        }
+
+        .stats-grid {
+            grid-template-columns: repeat(2, 1fr);
+        }
+    }
+</style>
+
+@code {
+    private SystemStatus? systemStatus;
+    private bool isRefreshing = false;
+    private string? errorMessage;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadSystemStatus();
+    }
+
+    private async Task LoadSystemStatus()
+    {
+        try
+        {
+            isRefreshing = true;
+            errorMessage = null;
+
+            systemStatus = await SystemStatusService.GetSystemStatusAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"加载系统状态失败: {ex.Message}";
+        }
+        finally
+        {
+            isRefreshing = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task RefreshSystemStatus()
+    {
+        await LoadSystemStatus();
+    }
+
+    private void NavigateToAllServices()
+    {
+        Navigation.NavigateTo("/services");
+    }
+
+    private void NavigateToRunningServices()
+    {
+        Navigation.NavigateTo("/services?status=running");
+    }
+
+    private void NavigateToEnabledServices()
+    {
+        Navigation.NavigateTo("/services?status=enabled");
+    }
+
+    private void NavigateToStoppedServices()
+    {
+        Navigation.NavigateTo("/services?status=stopped");
+    }
+
+    private void NavigateToFailedServices()
+    {
+        Navigation.NavigateTo("/services?status=failed");
+    }
+
+    private void NavigateToMyServices()
+    {
+        Navigation.NavigateTo("/my-services");
+    }
+}

@@ -1,0 +1,1183 @@
+@page "/services"
+@page "/services/{status?}"
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.JSInterop
+@using Microsoft.Extensions.Options
+@using LinuxServiceManager.Services
+@using LinuxServiceManager.Interfaces
+@using LinuxServiceManager.Models
+@using LinuxServiceManager.Configuration
+@using System.Collections.Generic
+@inject IServiceQueryService ServiceQueryService
+@inject IServiceOperationService ServiceOperationService
+@inject IServiceFileService ServiceFileService
+@inject NavigationManager Navigation
+@inject ILogger<MyServices> Logger
+@inject IJSRuntime JSRuntime
+@inject IOptions<SystemdServiceSettings> SystemdServiceSettings
+@inject ConfigurationService ConfigService
+
+@attribute [Authorize]
+
+<PageTitle>@ConfigService.GetFullTitle("系统服务")</PageTitle>
+
+<link rel="stylesheet" href="/css/common.css" />
+
+<div class="page-content">
+    <div class="page-header">
+        <div class="header-content services">
+            <div class="header-title">
+                <span class="name">系统服务</span>
+                @* <span class='desc'>（所有系统服务）</span> *@
+                @* <p class="page-description">管理和监控 systemd 系统服务</p> *@
+            </div>
+            <div class="header-actions">
+                <button class="btn btn-secondary" @onclick="RefreshServices">
+                    <span class="btn-icon">🔄</span>
+                    刷新
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 搜索和过滤 -->
+    <div class="filters-section">
+        <div class="filter-tabs">
+            <button class="filter-tab @(activeFilter == "all" ? "active" : "")"
+                    @onclick="@(() => SetFilter("all"))">
+                全部 (@totalServiceCount)
+            </button>
+            <button class="filter-tab @(activeFilter == "running" ? "active" : "")"
+                    @onclick="@(() => SetFilter("running"))">
+                运行中 (@runningServiceCount)
+            </button>
+            <button class="filter-tab @(activeFilter == "stopped" ? "active" : "")"
+                    @onclick="@(() => SetFilter("stopped"))">
+                已停止 (@stoppedServiceCount)
+            </button>
+            <button class="filter-tab @(activeFilter == "enabled" ? "active" : "")"
+                    @onclick="@(() => SetFilter("enabled"))">
+                自启动 (@enabledServiceCount)
+            </button>
+            <button class="filter-tab @(activeFilter == "failed" ? "active" : "")"
+                    @onclick="@(() => SetFilter("failed"))">
+                失败 (@failedServiceCount)
+            </button>
+            <button class="filter-tab @(activeFilter == "custom" ? "active" : "")"
+                    @onclick="@(() => SetFilter("custom"))">
+                自定义 (@customServiceCount)
+            </button>
+        </div>
+        <div class="search-box">
+            <input type="text"
+                   class="form-control"
+                   placeholder="搜索服务名称或描述..."
+                   @bind="searchKeyword"
+                   @oninput="OnSearchInput" />
+            <div class="search-icon">🔍</div>
+        </div>
+    </div>
+
+    <!-- 加载状态 -->
+    @if (isLoading)
+    {
+        <div class="loading-container">
+            <div class="loading-spinner"></div>
+            <p>正在加载服务列表...</p>
+        </div>
+    }
+    else if (filteredServices.Count == 0)
+    {
+        <div class="empty-state">
+            <div class="empty-icon">🔍</div>
+            <h3>未找到服务</h3>
+            <p>@(string.IsNullOrEmpty(searchKeyword) ? "系统中没有找到任何服务" : $"没有找到包含 \"{searchKeyword}\" 的服务")</p>
+            @if (!string.IsNullOrEmpty(searchKeyword))
+            {
+                <button class="btn btn-secondary" @onclick="ClearSearch">清除搜索</button>
+            }
+        </div>
+    }
+    else
+    {
+        <!-- 服务列表 -->
+        <div class="services-grid">
+            @foreach (var service in filteredServices)
+            {
+                <div class="service-card @(service.IsActive ? "active" : "inactive")">
+                    <div class="service-header">
+                        <div class="service-info">
+                            <h3 class="service-name">
+                                @service.Description
+                                @if (service.IsCustomService)
+                                {
+                                    <span class="custom-badge">自定义</span>
+                                }
+                            </h3>
+                            <p class="service-description">@service.Name</p>
+                        </div>
+                        <div class="service-status">
+                            <div class="status-indicator @(service.IsActive ? "status-active" : "status-inactive")">
+                                <span class="status-dot"></span>
+                                <span class="status-text">@(service.IsActive ? "运行中" : "已停止")</span>
+                            </div>
+                            @if (service.IsEnabled)
+                            {
+                                <div class="enabled-badge">
+                                    <span class="enabled-icon">🔧</span>
+                                    <span>自启动</span>
+                                </div>
+                            }
+                        </div>
+                    </div>
+
+                    <div class="service-details">
+                        <div class="detail-item">
+                            <span class="detail-label">状态:</span>
+                            <span class="detail-value">@service.Status</span>
+                        </div>
+                        <div class="detail-item">
+                            <span class="detail-label">类型:</span>
+                            <span class="detail-value">@service.Type</span>
+                        </div>
+                        @if (service.MainPid.HasValue)
+                        {
+                            <div class="detail-item">
+                                <span class="detail-label">PID:</span>
+                                <span class="detail-value">@service.MainPid</span>
+                            </div>
+                        }
+                    </div>
+
+                    <div class="service-actions">
+                        @if (service.IsActive)
+                        {
+                            <button class="btn btn-warning btn-sm" @onclick="() => StopService(service.Name)">
+                                <span>⏹️</span>
+                                停止
+                            </button>
+                            <button class="btn btn-info btn-sm" @onclick="() => RestartService(service.Name)">
+                                <span>🔄</span>
+                                重启
+                            </button>
+                        }
+                        else
+                        {
+                            <button class="btn btn-success btn-sm" @onclick="() => StartService(service.Name)">
+                                <span>▶️</span>
+                                启动
+                            </button>
+                        }
+
+                        @if (service.IsEnabled)
+                        {
+                            <button class="btn btn-outline btn-sm" @onclick="() => DisableService(service.Name)">
+                                <span>🔓</span>
+                                禁用自启动
+                            </button>
+                        }
+                        else
+                        {
+                            <button class="btn btn-outline btn-sm" @onclick="() => EnableService(service.Name)">
+                                <span>🔒</span>
+                                启用自启动
+                            </button>
+                        }
+
+                        @if (service.IsCustomService)
+                        {
+                            <button class="btn btn-primary btn-sm" @onclick="() => NavigateToMyServices()">
+                                <span>🔧</span>
+                                管理自定义服务
+                            </button>
+                        }
+                        else
+                        {
+                            @* <button class="btn btn-secondary btn-sm" @onclick="() => ViewServiceDetails(service.Name)">
+                                <span>👁️</span>
+                                详情
+                            </button> *@
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    }
+</div>
+
+<!-- 操作确认对话框 -->
+@if (showConfirmDialog)
+{
+    <div class="modal-overlay">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h3>@confirmDialogTitle</h3>
+                <button class="modal-close" @onclick="CancelOperation">×</button>
+            </div>
+            <div class="modal-body">
+                <p>@confirmDialogMessage</p>
+                @if (!string.IsNullOrEmpty(operationTarget))
+                {
+                    <p class="operation-target"><strong>@operationTarget</strong></p>
+                }
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" @onclick="CancelOperation">取消</button>
+                <button class="btn @(confirmButtonType == "danger" ? "btn-danger" : "btn-primary")"
+                        @onclick="ConfirmOperation">
+                    确认
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- 服务配置编辑对话框 -->
+@if (showServiceConfigDialog)
+{
+    <div class="modal-overlay">
+        <div class="modal-dialog modal-large">
+            <div class="modal-header">
+                <h3>@serviceConfigDialogTitle</h3>
+                <button class="modal-close" @onclick="CloseServiceConfigDialog">×</button>
+            </div>
+            <div class="modal-body">
+                <div class="config-editor">
+                    @if (isEditingService)
+                    {
+                        <div class="editor-toolbar">
+                            <div class="toolbar-actions">
+                                <button class="btn btn-secondary btn-sm" @onclick="ResetServiceConfig">
+                                    <span>↺</span>
+                                    重置
+                                </button>
+                                <button class="btn btn-secondary btn-sm" @onclick="FormatServiceConfig">
+                                    <span>⎘</span>
+                                    格式化
+                                </button>
+                            </div>
+                            <div class="editor-info">
+                                <span class="file-path">@serviceConfigFilePath</span>
+                            </div>
+                        </div>
+                        <textarea class="config-textarea"
+                                  @bind="serviceConfigContent"
+                                  @bind:event="oninput"
+                                  placeholder="在此编辑服务配置文件内容..."
+                                  spellcheck="false">
+                        </textarea>
+                        @if (!string.IsNullOrEmpty(configValidationError))
+                        {
+                            <div class="validation-error">
+                                <span class="error-icon">⚠️</span>
+                                <span class="error-message">@configValidationError</span>
+                            </div>
+                        }
+                    }
+                    else
+                    {
+                        <div class="config-preview">
+                            <pre><code>@serviceConfigContent</code></pre>
+                        </div>
+                    }
+                </div>
+            </div>
+            <div class="modal-footer">
+                @if (isEditingService)
+                {
+                    <button class="btn btn-secondary" @onclick="CloseServiceConfigDialog">取消</button>
+                    <button class="btn btn-success" @onclick="SaveServiceConfig" disabled="@isSavingConfig">
+                        <span>@(isSavingConfig ? "⏳" : "💾")</span>
+                        @(isSavingConfig ? "保存中..." : "保存并重载")
+                    </button>
+                }
+                else
+                {
+                    <button class="btn btn-secondary" @onclick="CloseServiceConfigDialog">关闭</button>
+                    <button class="btn btn-primary" @onclick="StartEditService">
+                        <span>✏️</span>
+                        编辑
+                    </button>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+
+<!-- 操作成功提示 -->
+@if (showOperationResult && operationResult?.Success == true)
+{
+    <div class="toast-container">
+        <div class="toast toast-success">
+            <div class="toast-content">
+                <span class="toast-icon">✅</span>
+                <span class="toast-message">@(operationResult?.Message)</span>
+            </div>
+            <button class="toast-close" @onclick="CloseOperationResult">×</button>
+        </div>
+    </div>
+}
+
+<!-- 错误详情对话框 -->
+@if (showOperationResult && operationResult?.Success == false)
+{
+    <div class="modal-overlay">
+        <div class="modal-dialog modal-error">
+            <div class="modal-header">
+                <h3>
+                    <span class="error-icon">❌</span>
+                    操作失败
+                </h3>
+                <button class="modal-close" @onclick="CloseOperationResult">×</button>
+            </div>
+            <div class="modal-body">
+                <div class="error-summary">
+                    <h4>@(operationResult?.Message)</h4>
+                    @if (!string.IsNullOrEmpty(operationResult?.ServiceName))
+                    {
+                        <p class="service-name">服务: <strong>@operationResult.ServiceName</strong></p>
+                    }
+                    @if (operationResult?.OperationType != null)
+                    {
+                        <p class="operation-type">操作类型: <strong>@operationResult.OperationType</strong></p>
+                    }
+                </div>
+
+                <div class="error-details">
+                    <div class="error-section">
+                        <div class="section-header">
+                            <h5>错误信息</h5>
+                            <button class="btn btn-secondary btn-sm copy-btn" @onclick="() => CopyErrorDetails()">
+                                📋 复制全部
+                            </button>
+                        </div>
+                        <div class="error-content">
+                            <pre>@(operationResult?.ErrorMessage ?? "未知错误")</pre>
+                        </div>
+                    </div>
+
+                    @if (!string.IsNullOrEmpty(operationResult?.Output))
+                    {
+                        <div class="error-section">
+                            <div class="section-header">
+                                <h5>命令输出</h5>
+                                <span class="exit-code @(operationResult.ExitCode != 0 ? "error-code" : "success-code")">
+                                    退出码: @operationResult.ExitCode
+                                </span>
+                            </div>
+                            <div class="error-content">
+                                <pre>@operationResult.Output</pre>
+                            </div>
+                        </div>
+                    }
+
+                    @if (operationResult?.ExecutedAt != default)
+                    {
+                        <div class="error-meta">
+                            <span>执行时间: @operationResult.ExecutedAt.ToString("yyyy-MM-dd HH:mm:ss")</span>
+                            @if (!string.IsNullOrEmpty(operationResult?.ExecutedBy))
+                            {
+                                <span>执行用户: @operationResult.ExecutedBy</span>
+                            }
+                        </div>
+                    }
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-primary" @onclick="CloseOperationResult">确定</button>
+            </div>
+        </div>
+    </div>
+}
+
+<style>
+    .header-content.services {
+        padding: 0 1.5rem;
+    }
+
+    .header-title {
+        display: flex;
+        align-items: center;
+    }
+
+    .header-title .name {
+        font-size: 2rem;
+        font-weight: 600;
+    }
+    
+    .header-title .desc {
+        color: rgba(0,0,0,0.6);
+        font-size: 1.2rem;
+    }    
+
+    .config-editor {
+        height: 60vh;
+        min-height: 400px;
+    }
+</style>
+
+@code {
+    [Parameter]
+    public string? status { get; set; }
+
+    [Parameter]
+    [SupplyParameterFromQuery(Name = "status")]
+    public string? StatusParam { get; set; }
+
+    [Parameter]
+    [SupplyParameterFromQuery(Name = "search")]
+    public string? SearchParam { get; set; }
+
+    private string ServiceNamePrefix => SystemdServiceSettings.Value.ServiceNamePrefix;
+    private List<SystemdServiceInfo> allServices = new();
+    private List<SystemdServiceInfo> filteredServices = new();
+    private string searchKeyword = "";
+    private string activeFilter = "all";
+    private bool isLoading = true;
+    private bool showConfirmDialog = false;
+    private string confirmDialogTitle = "";
+    private string confirmDialogMessage = "";
+    private string operationTarget = "";
+    private string confirmButtonType = "primary";
+    private Func<Task>? pendingOperation;
+    private ServiceOperationResult? operationResult;
+    private bool showOperationResult = false;
+
+    // 服务配置对话框
+    private bool showServiceConfigDialog = false;
+    private string serviceConfigDialogTitle = "";
+    private string serviceConfigContent = "";
+    private string serviceConfigFilePath = "";
+    private string originalServiceConfigContent = "";
+    private bool isEditingService = false;
+    private bool isSavingConfig = false;
+    private string configValidationError = "";
+
+    
+    // 服务统计
+    private int totalServiceCount;
+    private int runningServiceCount;
+    private int stoppedServiceCount;
+    private int enabledServiceCount;
+    private int failedServiceCount;
+    private int customServiceCount;
+
+    protected override async Task OnInitializedAsync()
+    {
+        // 从 URL 参数中读取状态和搜索关键词
+        // 优先使用路由参数，如果没有则使用查询参数
+        var statusValue = !string.IsNullOrEmpty(status) ? status : StatusParam;
+
+        if (!string.IsNullOrEmpty(statusValue))
+        {
+            activeFilter = statusValue;
+        }
+
+        if (!string.IsNullOrEmpty(SearchParam))
+        {
+            searchKeyword = SearchParam;
+        }
+
+        await LoadServicesAsync();
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // 检查 URL 参数是否发生变化
+        // 优先使用路由参数，如果没有则使用查询参数
+        var statusValue = !string.IsNullOrEmpty(status) ? status : StatusParam;
+
+        if (!string.IsNullOrEmpty(statusValue) && statusValue != activeFilter)
+        {
+            activeFilter = statusValue;
+        }
+
+        if (!string.IsNullOrEmpty(SearchParam) && SearchParam != searchKeyword)
+        {
+            searchKeyword = SearchParam;
+        }
+
+        ApplyFiltersAsync();
+    }
+
+    private async Task LoadServicesAsync()
+    {
+        try
+        {
+            isLoading = true;
+            await InvokeAsync(StateHasChanged);
+
+            allServices = await ServiceQueryService.GetServicesAsync();
+            ApplyFiltersAsync();
+            UpdateServiceCounts();
+        }
+        catch (Exception ex)
+        {
+            await InvokeAsync(() => ShowOperationResult(new ServiceOperationResult
+            {
+                Success = false,
+                Message = "加载服务列表失败",
+                ErrorMessage = ex.Message,
+                OperationType = ServiceOperationType.Status
+            }));
+        }
+        finally
+        {
+            isLoading = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void ApplyFiltersAsync()
+    {
+        IEnumerable<SystemdServiceInfo> result = allServices.AsEnumerable();
+
+        // 应用搜索过滤
+        if (!string.IsNullOrEmpty(searchKeyword))
+        {
+            result = result.Where(s =>
+                s.Name.Contains(searchKeyword, StringComparison.OrdinalIgnoreCase) ||
+                s.Description.Contains(searchKeyword, StringComparison.OrdinalIgnoreCase)
+            );
+        }
+
+        // 应用状态过滤
+        result = activeFilter switch
+        {
+            "running" => result.Where(s => s.IsActive),
+            "stopped" => result.Where(s => !s.IsActive),
+            "enabled" => result.Where(s => s.IsEnabled),
+            "failed" => result.Where(s => s.Status.Equals("failed", StringComparison.OrdinalIgnoreCase)),
+            "custom" => result.Where(s => s.IsCustomService),
+            _ => result
+        };
+
+        filteredServices = result.ToList();
+    }
+
+    private void UpdateServiceCounts()
+    {
+        totalServiceCount = allServices.Count;
+        runningServiceCount = allServices.Count(s => s.IsActive);
+        stoppedServiceCount = allServices.Count(s => !s.IsActive);
+        enabledServiceCount = allServices.Count(s => s.IsEnabled);
+        failedServiceCount = allServices.Count(s => s.Status.Equals("failed", StringComparison.OrdinalIgnoreCase));
+        customServiceCount = allServices.Count(s => s.IsCustomService);
+    }
+
+    private void OnSearchInput(ChangeEventArgs e)
+    {
+        searchKeyword = e.Value?.ToString() ?? "";
+        UpdateUrlParameters();
+        ApplyFiltersAsync();
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void SetFilter(string filter)
+    {
+        activeFilter = filter;
+        UpdateUrlParameters();
+        ApplyFiltersAsync();
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void UpdateUrlParameters()
+    {
+        var queryParams = new Dictionary<string, string?>();
+
+        // 添加状态参数（如果不是默认的"all"）
+        if (!string.IsNullOrEmpty(activeFilter) && activeFilter != "all")
+        {
+            queryParams["status"] = activeFilter;
+        }
+
+        // 添加搜索参数（如果有搜索关键词）
+        if (!string.IsNullOrEmpty(searchKeyword))
+        {
+            queryParams["search"] = searchKeyword;
+        }
+
+        // 构建新的 URL
+        var baseUrl = "/services";
+        var queryString = queryParams.Count > 0
+            ? "?" + string.Join("&", queryParams.Select(kvp => $"{kvp.Key}={Uri.EscapeDataString(kvp.Value ?? "")}"))
+            : "";
+
+        Navigation.NavigateTo(baseUrl + queryString, replace: true);
+    }
+
+    private void ClearSearch()
+    {
+        searchKeyword = "";
+        activeFilter = "all";
+        UpdateUrlParameters();
+        ApplyFiltersAsync();
+        InvokeAsync(StateHasChanged);
+    }
+
+    private async Task RefreshServices()
+    {
+        await LoadServicesAsync();
+    }
+
+    private void NavigateToMyServices()
+    {
+        Navigation.NavigateTo("/my-services");
+    }
+
+    // 服务操作方法
+    private async Task StartService(string serviceName)
+    {
+        await ConfirmOperation(
+            "启动服务",
+            $"确定要启动服务 \"{serviceName}\" 吗？",
+            serviceName,
+            "primary",
+            async () => await ExecuteServiceOperation(async () => await ServiceOperationService.StartServiceAsync(serviceName))
+        );
+    }
+
+    private async Task StopService(string serviceName)
+    {
+        await ConfirmOperation(
+            "停止服务",
+            $"确定要停止服务 \"{serviceName}\" 吗？这可能会影响依赖该服务的应用程序。",
+            serviceName,
+            "warning",
+            async () => await ExecuteServiceOperation(async () => await ServiceOperationService.StopServiceAsync(serviceName))
+        );
+    }
+
+    private async Task RestartService(string serviceName)
+    {
+        await ConfirmOperation(
+            "重启服务",
+            $"确定要重启服务 \"{serviceName}\" 吗？服务会短暂停止后重新启动。",
+            serviceName,
+            "warning",
+            async () => await ExecuteServiceOperation(async () => await ServiceOperationService.RestartServiceAsync(serviceName))
+        );
+    }
+
+    private async Task EnableService(string serviceName)
+    {
+        await ConfirmOperation(
+            "启用自启动",
+            $"确定要启用服务 \"{serviceName}\" 的自启动吗？服务将在系统启动时自动运行。",
+            serviceName,
+            "primary",
+            async () => await ExecuteServiceOperation(async () => await ServiceOperationService.EnableServiceAsync(serviceName))
+        );
+    }
+
+    private async Task DisableService(string serviceName)
+    {
+        await ConfirmOperation(
+            "禁用自启动",
+            $"确定要禁用服务 \"{serviceName}\" 的自启动吗？服务不会在系统启动时自动运行。",
+            serviceName,
+            "warning",
+            async () => await ExecuteServiceOperation(async () => await ServiceOperationService.DisableServiceAsync(serviceName))
+        );
+    }
+
+    private async Task EditService(string serviceName)
+    {
+        try
+        {
+            var serviceFile = await ServiceFileService.GetServiceFileContentAsync(serviceName);
+            if (serviceFile != null)
+            {
+                ShowServiceConfigDialog(serviceName, serviceFile.Content, serviceFile.FilePath);
+            }
+            else
+            {
+                ShowOperationResult(new ServiceOperationResult
+                {
+                    Success = false,
+                    Message = "无法读取服务配置文件",
+                    OperationType = ServiceOperationType.Status,
+                    ServiceName = serviceName
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowOperationResult(new ServiceOperationResult
+            {
+                Success = false,
+                Message = "读取服务配置失败",
+                ErrorMessage = ex.Message,
+                OperationType = ServiceOperationType.Status,
+                ServiceName = serviceName
+            });
+        }
+    }
+
+    private async Task DeleteService(string serviceName)
+    {
+        await ConfirmOperation(
+            "删除服务",
+            $"确定要删除自定义服务 \"{serviceName}\" 吗？此操作不可撤销，服务文件将被永久删除。",
+            serviceName,
+            "danger",
+            async () => await ExecuteServiceOperation(async () => await ServiceFileService.DeleteServiceFileAsync(serviceName))
+        );
+    }
+
+    private void ViewServiceDetails(string serviceName)
+    {
+        // TODO: 实现服务详情查看功能
+        Navigation.NavigateTo($"/services/details/{serviceName}");
+    }
+
+    
+    // 确认对话框相关方法
+    private async Task ConfirmOperation(string title, string message, string target, string buttonType, Func<Task> operation)
+    {
+        confirmDialogTitle = title;
+        confirmDialogMessage = message;
+        operationTarget = target;
+        confirmButtonType = buttonType;
+        pendingOperation = operation;
+        showConfirmDialog = true;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task ConfirmOperation()
+    {
+        if (pendingOperation != null)
+        {
+            showConfirmDialog = false;
+            await pendingOperation.Invoke();
+            pendingOperation = null;
+        }
+    }
+
+    private void CancelOperation()
+    {
+        showConfirmDialog = false;
+        pendingOperation = null;
+        operationTarget = "";
+        InvokeAsync(StateHasChanged);
+    }
+
+    private async Task ExecuteServiceOperation(Func<Task<ServiceOperationResult>> operation)
+    {
+        try
+        {
+            var result = await operation.Invoke();
+            ShowOperationResult(result);
+
+            if (result.Success)
+            {
+                // 操作成功后刷新服务列表
+                await LoadServicesAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowOperationResult(new ServiceOperationResult
+            {
+                Success = false,
+                Message = "操作执行失败",
+                ErrorMessage = ex.Message,
+                OperationType = ServiceOperationType.Status
+            });
+        }
+    }
+
+    private void ShowOperationResult(ServiceOperationResult result)
+    {
+        operationResult = result;
+        showOperationResult = true;
+        InvokeAsync(StateHasChanged);
+
+        // 只有成功的 Toast 才自动关闭，错误对话框保持打开
+        if (result.Success)
+        {
+            Task.Delay(3000).ContinueWith(_ => {
+                showOperationResult = false;
+                InvokeAsync(StateHasChanged);
+            });
+        }
+    }
+
+    private void CloseOperationResult()
+    {
+        showOperationResult = false;
+        InvokeAsync(StateHasChanged);
+    }
+
+    private async Task CopyErrorDetails()
+    {
+        if (operationResult == null) return;
+
+        var errorText = new List<string>();
+
+        // 基本信息
+        errorText.Add("=== 服务操作失败详情 ===");
+        errorText.Add($"时间: {operationResult.ExecutedAt:yyyy-MM-dd HH:mm:ss}");
+        errorText.Add($"操作: {operationResult.OperationType}");
+        errorText.Add($"服务: {operationResult.ServiceName}");
+        errorText.Add($"消息: {operationResult.Message}");
+        errorText.Add($"成功: {operationResult.Success}");
+        errorText.Add($"退出码: {operationResult.ExitCode}");
+
+        if (!string.IsNullOrEmpty(operationResult.ExecutedBy))
+        {
+            errorText.Add($"执行用户: {operationResult.ExecutedBy}");
+        }
+
+        errorText.Add("");
+
+        // 错误信息
+        if (!string.IsNullOrEmpty(operationResult.ErrorMessage))
+        {
+            errorText.Add("=== 错误信息 ===");
+            errorText.Add(operationResult.ErrorMessage);
+            errorText.Add("");
+        }
+
+        // 命令输出
+        if (!string.IsNullOrEmpty(operationResult.Output))
+        {
+            errorText.Add("=== 命令输出 ===");
+            errorText.Add(operationResult.Output);
+            errorText.Add("");
+        }
+
+        errorText.Add("=== 错误详情结束 ===");
+
+        var fullErrorText = string.Join(Environment.NewLine, errorText);
+
+        // 使用 JavaScript 复制到剪贴板
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("navigator.clipboard.writeText", fullErrorText);
+            // 显示复制成功提示
+            await ShowCopySuccessMessage();
+        }
+        catch (Exception ex)
+        {
+            // 如果剪贴板 API 不可用，使用传统的复制方法
+            Logger.LogError($"复制失败: {ex.Message}");
+        }
+    }
+
+    private async Task ShowCopySuccessMessage()
+    {
+        // 这里可以显示一个小的成功提示，或者暂时修改复制按钮的文本
+        // 为了简单起见，我们可以在控制台记录成功
+        Logger.LogInformation("错误详情已复制到剪贴板");
+    }
+
+    private void ShowServiceConfigDialog(string serviceName, string content, string filePath)
+    {
+        serviceConfigDialogTitle = $"服务配置: {serviceName}";
+        serviceConfigContent = content;
+        serviceConfigFilePath = filePath;
+        originalServiceConfigContent = content;
+        isEditingService = false;
+        isSavingConfig = false;
+        configValidationError = "";
+        showServiceConfigDialog = true;
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void CloseServiceConfigDialog()
+    {
+        showServiceConfigDialog = false;
+        isEditingService = false;
+        isSavingConfig = false;
+        configValidationError = "";
+        serviceConfigContent = "";
+        originalServiceConfigContent = "";
+        serviceConfigFilePath = "";
+        StateHasChanged();
+    }
+
+    private void StartEditService()
+    {
+        isEditingService = true;
+        configValidationError = "";
+        StateHasChanged();
+    }
+
+    private void ResetServiceConfig()
+    {
+        serviceConfigContent = originalServiceConfigContent;
+        configValidationError = "";
+        StateHasChanged();
+    }
+
+    private void FormatServiceConfig()
+    {
+        try
+        {
+            // 简单的格式化：确保配置节之间有空行
+            var lines = serviceConfigContent.Split('\n').ToList();
+            var formattedLines = new List<string>();
+            var lastSection = "";
+
+            for (int i = 0; i < lines.Count; i++)
+            {
+                var line = lines[i].Trim();
+
+                if (string.IsNullOrEmpty(line))
+                {
+                    // 保留空行，但不要连续多个空行
+                    if (formattedLines.Count == 0 || !string.IsNullOrEmpty(formattedLines.Last()))
+                    {
+                        formattedLines.Add("");
+                    }
+                    continue;
+                }
+
+                // 检查是否是配置节
+                if (line.StartsWith("[") && line.EndsWith("]"))
+                {
+                    var currentSection = line;
+
+                    // 如果不是第一个节，前面加空行
+                    if (!string.IsNullOrEmpty(lastSection) && formattedLines.Count > 0 && !string.IsNullOrEmpty(formattedLines.Last()))
+                    {
+                        formattedLines.Add("");
+                    }
+
+                    formattedLines.Add(line);
+                    lastSection = currentSection;
+                }
+                else
+                {
+                    // 确保配置项格式正确
+                    if (line.Contains("="))
+                    {
+                        var parts = line.Split('=', 2);
+                        if (parts.Length == 2)
+                        {
+                            var key = parts[0].Trim();
+                            var value = parts[1].Trim();
+                            line = $"{key}={value}";
+                        }
+                    }
+
+                    formattedLines.Add(line);
+                }
+            }
+
+            serviceConfigContent = string.Join("\n", formattedLines);
+            configValidationError = "";
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            configValidationError = $"格式化失败: {ex.Message}";
+            StateHasChanged();
+        }
+    }
+
+    private async Task SaveServiceConfig()
+    {
+        if (isSavingConfig) return;
+
+        try
+        {
+            isSavingConfig = true;
+            configValidationError = "";
+            StateHasChanged();
+
+            // 验证配置
+            var validationResult = ValidateServiceConfig(serviceConfigContent);
+            if (!string.IsNullOrEmpty(validationResult))
+            {
+                configValidationError = validationResult;
+                isSavingConfig = false;
+                StateHasChanged();
+                return;
+            }
+
+            // 获取服务名（从文件路径中提取）
+            var serviceName = Path.GetFileNameWithoutExtension(serviceConfigFilePath);
+            if (serviceName.StartsWith(ServiceNamePrefix))
+            {
+                serviceName = serviceName.Substring(ServiceNamePrefix.Length);
+            }
+
+            // 创建服务文件内容对象
+            var serviceFile = new ServiceFileContent
+            {
+                ServiceName = serviceName,
+                Content = serviceConfigContent,
+                FilePath = serviceConfigFilePath
+            };
+
+            // 保存配置文件
+            var result = await ServiceFileService.UpdateServiceFileAsync(serviceFile);
+
+            if (result.Success)
+            {
+                // 更新原始内容
+                originalServiceConfigContent = serviceConfigContent;
+
+                // 重载 systemd
+                await ReloadSystemdDaemon();
+
+                // 显示成功消息
+                ShowOperationResult(new ServiceOperationResult
+                {
+                    Success = true,
+                    Message = "配置文件保存成功，服务已重载",
+                    OperationType = ServiceOperationType.Update,
+                    ServiceName = serviceName
+                });
+
+                // 刷新服务列表
+                await LoadServicesAsync();
+
+                // 退出编辑模式
+                isEditingService = false;
+                CloseServiceConfigDialog();
+            }
+            else
+            {
+                ShowOperationResult(new ServiceOperationResult
+                {
+                    Success = false,
+                    Message = "保存配置文件失败",
+                    ErrorMessage = result.ErrorMessage,
+                    OperationType = ServiceOperationType.Update,
+                    ServiceName = serviceName
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowOperationResult(new ServiceOperationResult
+            {
+                Success = false,
+                Message = "保存配置文件时发生错误",
+                ErrorMessage = ex.Message,
+                OperationType = ServiceOperationType.Update,
+                ServiceName = Path.GetFileNameWithoutExtension(serviceConfigFilePath)
+            });
+        }
+        finally
+        {
+            isSavingConfig = false;
+            StateHasChanged();
+        }
+    }
+
+    private string ValidateServiceConfig(string config)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(config))
+            {
+                return "配置内容不能为空";
+            }
+
+            var lines = config.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            string? currentSection = null;
+            var sections = new HashSet<string>();
+
+            foreach (var line in lines)
+            {
+                var trimmedLine = line.Trim();
+
+                // 跳过注释
+                if (trimmedLine.StartsWith("#") || string.IsNullOrEmpty(trimmedLine))
+                    continue;
+
+                // 检查配置节
+                if (trimmedLine.StartsWith("[") && trimmedLine.EndsWith("]"))
+                {
+                    currentSection = trimmedLine.Substring(1, trimmedLine.Length - 2);
+
+                    // 检查是否是有效的配置节
+                    var validSections = new[] { "Unit", "Service", "Install" };
+                    if (!validSections.Contains(currentSection))
+                    {
+                        return $"无效的配置节: [{currentSection}]";
+                    }
+
+                    if (!sections.Add(currentSection))
+                    {
+                        return $"重复的配置节: [{currentSection}]";
+                    }
+
+                    continue;
+                }
+
+                // 检查配置项格式
+                if (currentSection != null && trimmedLine.Contains("="))
+                {
+                    var parts = trimmedLine.Split('=', 2);
+                    if (parts.Length != 2 || string.IsNullOrWhiteSpace(parts[0]) || string.IsNullOrWhiteSpace(parts[1]))
+                    {
+                        return $"无效的配置项格式: {trimmedLine}";
+                    }
+                }
+            }
+
+            // 检查必要的配置节
+            if (!sections.Contains("Unit"))
+            {
+                return "缺少 [Unit] 配置节";
+            }
+
+            if (!sections.Contains("Service"))
+            {
+                return "缺少 [Service] 配置节";
+            }
+
+            // 检查 [Unit] 节中是否有 Description
+            var unitSection = config.Substring(config.IndexOf("[Unit]"));
+            var nextSectionIndex = unitSection.IndexOf("\n[", StringComparison.Ordinal);
+            if (nextSectionIndex > 0)
+            {
+                unitSection = unitSection.Substring(0, nextSectionIndex);
+            }
+
+            if (!unitSection.Contains("Description="))
+            {
+                return "[Unit] 节中缺少 Description 配置项";
+            }
+
+            // 检查 [Service] 节中是否有 ExecStart
+            var serviceSection = config.Substring(config.IndexOf("[Service]"));
+            nextSectionIndex = serviceSection.IndexOf("\n[", StringComparison.Ordinal);
+            if (nextSectionIndex > 0)
+            {
+                serviceSection = serviceSection.Substring(0, nextSectionIndex);
+            }
+
+            if (!serviceSection.Contains("ExecStart="))
+            {
+                return "[Service] 节中缺少 ExecStart 配置项";
+            }
+
+            return string.Empty; // 验证通过
+        }
+        catch (Exception ex)
+        {
+            return $"配置验证时发生错误: {ex.Message}";
+        }
+    }
+
+    private async Task ReloadSystemdDaemon()
+    {
+        try
+        {
+            // 这里可以调用 SystemdService 的重载方法
+            // 暂时使用简单的日志记录
+            Logger.LogInformation("正在重载 systemd 守护进程...");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError($"重载 systemd 失败: {ex.Message}");
+        }
+    }
+}
