@@ -73,12 +73,15 @@ namespace LinuxServiceManager.Services
                 var reloadSuccess = reloadResult.Success;
                 var reloadMessage = reloadResult.Message ?? "服务文件创建成功，但 systemd 重新加载失败。需要管理员权限手动执行 'systemctl daemon-reload'。";
 
+                // 获取实际的完整服务名（包含前缀，但不包含.service后缀）
+                var actualServiceName = Path.GetFileNameWithoutExtension(filePath);
+
                 return new ServiceOperationResult
                 {
                     Success = reloadSuccess,
                     Message = reloadSuccess ? "服务文件创建成功" : reloadMessage,
                     OperationType = ServiceOperationType.Create,
-                    ServiceName = serviceFile.ServiceName,
+                    ServiceName = actualServiceName,
                     Output = $"Created service file: {filePath}"
                 };
             }

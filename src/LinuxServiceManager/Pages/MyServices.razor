@@ -265,7 +265,7 @@
                             <label for="execStart">启动命令 *</label>
                             <input id="execStart" type="text" class="form-control" @bind="execStart" required />
                             <small class="form-help">
-                                示例: /usr/bin/dotnet /path/to/your/app.dll
+                                示例: dotnet /path/to/your/app.dll
                             </small>
                         </div>
 
@@ -911,38 +911,62 @@
             {
                 // 构建实际的服务名（包含前缀）
                 var actualServiceName = result.ServiceName;
+                var operationMessages = new List<string>();
+                var allOperationsSuccessful = true;
 
                 // 如果勾选了开机自动启动，则启用服务
                 if (autoStart)
                 {
+                    Logger.LogInformation("正在启用服务自启动: {ServiceName}", actualServiceName);
                     var enableResult = await ServiceOperationService.EnableServiceAsync(actualServiceName);
-                    if (!enableResult.Success)
+                    if (enableResult.Success)
                     {
-                        Logger.LogWarning("启用服务自启动失败 {ServiceName}: {Error}", actualServiceName, enableResult.ErrorMessage);
+                        operationMessages.Add("已启用开机自启动");
+                        Logger.LogInformation("启用服务自启动成功: {ServiceName}", actualServiceName);
+                    }
+                    else
+                    {
+                        operationMessages.Add($"启用自启动失败: {enableResult.ErrorMessage}");
+                        allOperationsSuccessful = false;
+                        Logger.LogError("启用服务自启动失败 {ServiceName}: {Error}", actualServiceName, enableResult.ErrorMessage);
                     }
                 }
 
                 // 如果勾选了创建成功时启动服务，则启动服务
                 if (startAfterCreate)
                 {
+                    Logger.LogInformation("正在启动服务: {ServiceName}", actualServiceName);
                     var startResult = await ServiceOperationService.StartServiceAsync(actualServiceName);
-                    if (!startResult.Success)
+                    if (startResult.Success)
                     {
-                        Logger.LogWarning("启动服务失败 {ServiceName}: {Error}", actualServiceName, startResult.ErrorMessage);
+                        operationMessages.Add("已启动服务");
+                        Logger.LogInformation("启动服务成功: {ServiceName}", actualServiceName);
+                    }
+                    else
+                    {
+                        operationMessages.Add($"启动服务失败: {startResult.ErrorMessage}");
+                        allOperationsSuccessful = false;
+                        Logger.LogError("启动服务失败 {ServiceName}: {Error}", actualServiceName, startResult.ErrorMessage);
                     }
                 }
 
-                // 重新设置结果消息，包含额外的操作信息
-                var message = "自定义服务创建成功";
-                if (autoStart)
+                // 构建最终结果消息
+                var baseMessage = "自定义服务创建成功";
+                if (operationMessages.Count > 0)
                 {
-                    message += "，已启用开机自启动";
+                    result.Message = $"{baseMessage}，{string.Join("，", operationMessages)}";
                 }
-                if (startAfterCreate)
+                else
                 {
-                    message += "，已启动服务";
+                    result.Message = baseMessage;
                 }
-                result.Message = message;
+
+                // 如果有额外操作失败，记录详细错误信息
+                if (!allOperationsSuccessful)
+                {
+                    result.ErrorMessage = "服务创建成功，但部分后续操作失败。请查看日志了解详细信息。";
+                    // 注意：保持 Success 为 true，因为服务本身创建成功了
+                }
 
                 // 关闭对话框并刷新列表
                 CloseCreateDialog();
