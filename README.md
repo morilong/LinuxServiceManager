@@ -54,6 +54,11 @@
 git clone https://gitee.com/morilong/linux-service-manager.git
 cd linux-service-manager
 ```
+或
+```bash
+git clone https://github.com/morilong/LinuxServiceManager.git
+cd LinuxServiceManager
+```
 
 2. **构建和运行**
 ```bash
